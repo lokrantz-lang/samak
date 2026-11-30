@@ -309,7 +309,7 @@ function joinState(){try{return JSON.parse(lsGet('join')||'null')}catch{return n
 function readHashToken(){const m=location.hash.match(/^#(?:t=)?([a-f0-9]{40,80})$/i);if(m){addToken(m[1].toLowerCase());try{history.replaceState(null,'',location.pathname+location.search)}catch{location.hash=''}}}
 
 /* ================= API (Supabase RPC) ================= */
-const APP_VERSION=13,APP_DATE='26 nov 2026',NEED_DB=11;
+const APP_VERSION=14,APP_DATE='30 nov 2026',NEED_DB=14;
 const Api={
   async call(fn,args){
     const r=await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`,{method:'POST',headers:{'apikey':SUPABASE_KEY,...(SUPABASE_KEY.startsWith('eyJ')?{'Authorization':'Bearer '+SUPABASE_KEY}:{}),'Content-Type':'application/json'},body:JSON.stringify(args||{})});
@@ -672,7 +672,7 @@ function viewGroup(){
     else h+=`<p class="s" style="margin-top:0">En länk som du kan dela i till exempel lagets WhatsApp-grupp. Den som öppnar den skriver sitt namn och väljer barn, och du godkänner.</p><button class="btn ghost" data-act="joinCode" data-a="new">Skapa gemensam länk</button>`;
     h+=`</div>`;
     const now=isoD(new Date());const up=sessList().filter(s=>s.date>=now);
-    h+=`<div class="sec"><h2>Träningar</h2><div class="row"><button class="btn sm ghost" data-act="import">Importera</button><button class="btn sm pri" data-act="sessEdit">+ Lägg till</button></div></div><div class="card box"><div class="list">`;
+    h+=`<div class="sec"><h2>Träningar</h2><div class="row"><button class="btn sm ghost" data-act="import">Importera</button><button class="btn sm ghost" data-act="extend">Förläng</button><button class="btn sm pri" data-act="sessEdit">+ Lägg till</button></div></div><div class="card box"><div class="list">`;
     h+=up.map(s=>`<div class="li"><div class="grow"><div class="t">${fmtShort(s.date)} · ${esc(s.title)}${s.cancelled?'<span class="tag c">Inställd</span>':''}</div><div class="s">${s.gather?'Samling '+esc(s.gather)+' · ':''}${esc(s.start)}–${esc(s.end)} · ${esc(s.place)}</div></div><button class="dots" data-act="sessMenu" data-sid="${s.id}">${ICON.dots}</button></div>`).join('')||'<p class="hint">Inga kommande träningar.</p>';
     h+=`</div></div>`;
     h+=`<div class="sec"><h2>Ändringslogg</h2></div><div class="card box"><p class="s" style="margin-top:0">Se vem som har ändrat svar, förare, låsningar, utfall, träningar och medlemmar – och när.</p><button class="btn ghost" data-act="log">🕘 Visa ändringslogg</button></div>`;
@@ -942,11 +942,13 @@ const SHEETS={
       <div class="row between"><button type="button" class="btn ghost" style="color:var(--bad)" data-act="reject" data-id="${id}">Neka</button><button class="btn pri" type="submit">Godkänn</button></div></form>`;
   },
   extend(){
-    const ser=seriesEnding();
-    return`<h2>Förläng träningarna</h2><p class="lead">Nya tillfällen läggs till varje vecka efter det sista i serien, med samma tider och plats.</p><form data-form="extend">
-      ${ser.map(x=>`<label class="chk"><input type="checkbox" name="ser" value="${x.id}" checked><span><b>${esc(x.title)}</b><br><span class="hint">${cap(DAYS[pd(x.last).getDay()])}ar · sista ${fmtShort(x.last).toLowerCase()}</span></span></label>`).join('')}
-      <label class="f"><span>Antal veckor</span><input type="number" name="weeks" value="8" min="1" max="26"></label>
-      <p class="hint">Stämmer inte tiderna längre? Ändra dem efteråt under Grupp → Träningar, eller importera från Svenska lag.</p>
+    const ser=weeklyTrainings();if(!ser.length)return`<h2>Förläng träningarna</h2><p class="lead">Det finns inga veckoträningar att förlänga. Lägg till en träning med "Upprepa varje vecka" under Grupp → Träningar.</p>`;
+    const maxLast=ser.reduce((a,x)=>x.last>a?x.last:a,'');const allSame=ser.every(x=>x.last===maxLast);
+    const def=isoD(allSame?addDays(pd(maxLast),56):addDays(monday(pd(maxLast)),6));
+    return`<h2>Förläng träningarna</h2><p class="lead">Nya tillfällen läggs till varje vecka efter det sista, med samma tider och plats.</p><form data-form="extend">
+      ${ser.map(x=>`<label class="chk"><input type="checkbox" name="ser" value="${x.id}" checked><span><b>${cap(DAYS[pd(x.last).getDay()])} · ${esc(x.title)}</b><br><span class="hint">${esc(x.start)} · sista nu ${fmtShort(x.last).toLowerCase()}</span></span></label>`).join('')}
+      <label class="f"><span>Förläng till och med</span><input type="date" name="until" value="${def}" required></label>
+      <p class="hint">Alla valda träningar slutar samma vecka. Finns ett tillfälle redan det datumet läggs det inte till igen. Stämmer inte tiderna längre? Ändra dem efteråt under Grupp → Träningar.</p>
       <div class="row end"><button class="btn pri" type="submit">Förläng</button></div></form>`;
   },
   memberMenu({mid}){
@@ -1039,10 +1041,18 @@ function reviewBox(fid,q){
   const match=ps.find(p=>p.id===q.pid)||ps.find(p=>p.name.trim().toLowerCase()===q.name.trim().toLowerCase());
   return`<label class="f"><span>Förälder</span><select name="pid">${ps.map(p=>`<option value="${p.id}" ${match===p?'selected':''}>${esc(p.name)}${linked.has(p.id)?' (har redan länk)':''}</option>`).join('')}<option value="__new" ${match?'':'selected'}>Ny förälder</option></select></label><label class="f"><span>Namn om ny förälder</span><input type="text" name="pname" value="${esc(q.name)}"></label>`;
 }
+function weeklyTrainings(){
+  // En veckoträning = samma serie, eller samma veckodag + namn + starttid som förekommer minst två gånger
+  const by={};for(const s of sessList()){if(s.cancelled||(s.kind||'training')!=='training')continue;
+    const k=s.series_id||('x|'+pd(s.date).getDay()+'|'+s.title+'|'+s.start);(by[k]??=[]).push(s)}
+  const merged={};for(const [k,l] of Object.entries(by)){const last=l.reduce((a,b)=>b.date>a.date?b:a);
+    const kk=pd(last.date).getDay()+'|'+last.title+'|'+last.start;if(!merged[kk]||last.date>merged[kk].last.date)merged[kk]={last,count:(merged[kk]?.count||0)+l.length,series:!!last.series_id};else merged[kk].count+=l.length}
+  const old=isoD(addDays(new Date(),-35));
+  return Object.values(merged).filter(x=>(x.series||x.count>=2)&&x.last.date>=old).map(x=>({id:x.last.id,title:x.last.title,start:x.last.start,last:x.last.date})).sort((a,b)=>pd(a.last).getDay()-pd(b.last).getDay()||a.start.localeCompare(b.start));
+}
 function seriesEnding(){
-  const by={};for(const s of sessList()){if(!s.series_id||s.cancelled)continue;if(!by[s.series_id]||s.date>by[s.series_id].last)by[s.series_id]={id:s.series_id,title:s.title,last:s.date}}
   const today=isoD(new Date()),lim=isoD(addDays(new Date(),14));
-  return Object.values(by).filter(x=>x.last>=today&&x.last<=lim).sort((a,b)=>a.last.localeCompare(b.last));
+  return weeklyTrainings().filter(x=>x.last>=today&&x.last<=lim).sort((a,b)=>a.last.localeCompare(b.last));
 }
 function missingWeek(){
   const fid=S.me.family_id;if(!fid)return null;const now=new Date();const lim=addDays(monday(now),14);
@@ -1295,8 +1305,8 @@ const FORMS={
     if(!fid&&!child){toast('Skriv barnets namn');return}
     if((!pid||pid==='__new')&&!pname){toast('Skriv förälderns namn');return}
     if(await act('api_join_approve',{p_request:id,p_family:fid,p_child:child,p_parent:pid&&pid!=='__new'?pid:null,p_parent_name:pname,p_role:fd.get('mod')?'moderator':'member'},`${pname||q.name} är godkänd – inloggningen sker automatiskt`))closeSheet()},
-  async extend(form,fd){const ids=fd.getAll('ser');if(!ids.length){toast('Välj minst en serie');return}
-    try{const n=await rpc('api_series_extend',{p_series:ids,p_weeks:Number(fd.get('weeks'))||8});toast(`${n} träningar tillagda`)}catch{}
+  async extend(form,fd){const ids=fd.getAll('ser');if(!ids.length){toast('Välj minst en träning');return}const u=fd.get('until');if(!u){toast('Välj ett datum');return}
+    try{const n=await rpc('api_extend_until',{p_sessions:ids,p_until:u});toast(n?`${n} träningar tillagda`:'Inget att lägga till – träningarna når redan det datumet')}catch{}
     closeSheet();await refresh(true)},
   async sess(form,fd){
     const sid=form.dataset.sid||null;
